@@ -52,7 +52,8 @@ jobs:
   # ---------------------------------------------------------------------------
   integration:
     name: Integration Tests (RP2040)
-    runs-on: ubuntu-latest
+    # ubuntu-latest is now 26.04, whose image lacks libxml2.so.2 needed by the bundled ld.lld.
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
 

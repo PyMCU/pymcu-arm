@@ -111,7 +111,7 @@ public class Rp2040LlvmCodeGen(DeviceConfig cfg) : CodeGen
         // Named fixed-size arrays (ZCA instance backing stores, small buffers) as
         // zero-initialised byte blobs in .bss; ArrayLoad/ArrayStore GEP into them.
         foreach (var (arrName, byteSize) in program.GlobalArrays)
-            _out.WriteLine($"@{Sym(arrName)} = internal global [{byteSize} x i8] zeroinitializer");
+            _out.WriteLine($"@{Sym(arrName)} = internal global [{byteSize} x i8] zeroinitializer, align 4");
         if (program.GlobalArrays.Count > 0) _out.WriteLine();
 
         // The frontend only registers ENTRY-module top-level arrays in GlobalArrays.
@@ -155,7 +155,7 @@ public class Rp2040LlvmCodeGen(DeviceConfig cfg) : CodeGen
                         && program.ArrayByteSizes.TryGetValue(an, out int sizedBytes))
                         extraArrays[an] = sizedBytes;
         foreach (var (arrName, byteSize) in extraArrays)
-            _out.WriteLine($"@{Sym(arrName)} = internal global [{byteSize} x i8] zeroinitializer");
+            _out.WriteLine($"@{Sym(arrName)} = internal global [{byteSize} x i8] zeroinitializer, align 4");
         if (extraArrays.Count > 0) _out.WriteLine();
 
         // Flash-resident constant byte tables (interned strings, const[uint8[N]] lookup
@@ -494,7 +494,7 @@ public class Rp2040LlvmCodeGen(DeviceConfig cfg) : CodeGen
                 string p = Fresh();
                 _out.WriteLine($"  {p} = inttoptr i32 {m.Address} to ptr");
                 string raw = Fresh();
-                _out.WriteLine($"  {raw} = load volatile {LlT(m.Type)}, ptr {p}");
+                _out.WriteLine($"  {raw} = load volatile {LlT(m.Type)}, ptr {p}{MmioAlign(m)}");
                 return WidenToI32(raw, m.Type);
             }
             case FlashStrAddr fsa:
@@ -540,7 +540,7 @@ public class Rp2040LlvmCodeGen(DeviceConfig cfg) : CodeGen
                 string narrow = NarrowFromI32(i32val, m.Type);
                 string p = Fresh();
                 _out.WriteLine($"  {p} = inttoptr i32 {m.Address} to ptr");
-                _out.WriteLine($"  store volatile {LlT(m.Type)} {narrow}, ptr {p}");
+                _out.WriteLine($"  store volatile {LlT(m.Type)} {narrow}, ptr {p}{MmioAlign(m)}");
                 break;
             }
             default:
@@ -548,6 +548,11 @@ public class Rp2040LlvmCodeGen(DeviceConfig cfg) : CodeGen
                     $"RP2040 LLVM backend: operand '{dst.GetType().Name}' cannot be written yet.");
         }
     }
+
+    // A constant address is known: an access at a misaligned one (a ptr(addr).value
+    // at an odd address) must not claim the type's natural alignment.
+    private static string MmioAlign(MemoryAddress m)
+        => m.Address % Math.Max(1, m.Type.SizeOf()) == 0 ? "" : ", align 1";
 
     private string EmitLoad(string ptr, DataType t)
     {
@@ -982,7 +987,10 @@ public class Rp2040LlvmCodeGen(DeviceConfig cfg) : CodeGen
         // VOLATILE: a ptr access targets MMIO or shared state -- the optimizer must
         // not cache, reorder or eliminate it (else e.g. an RTOS queue index read
         // back after a write keeps a stale value).
-        _out.WriteLine($"  {raw} = load volatile {LlT(t)}, ptr {p}");
+        // align 1: a pointer value carries no alignment guarantee (an Optional payload
+        // sits at slot+1) and Cortex-M0+ has no unaligned word access; LLVM lowers this
+        // to byte accesses on thumbv6m and to a plain word access where the target allows it.
+        _out.WriteLine($"  {raw} = load volatile {LlT(t)}, ptr {p}, align 1");
         StoreI32(WidenToI32(raw, t), li.Dst);
     }
 
@@ -995,7 +1003,7 @@ public class Rp2040LlvmCodeGen(DeviceConfig cfg) : CodeGen
         string addr = LoadI32(si.DstPtr);
         string p = Fresh();
         _out.WriteLine($"  {p} = inttoptr i32 {addr} to ptr");
-        _out.WriteLine($"  store volatile {LlT(t)} {val}, ptr {p}");
+        _out.WriteLine($"  store volatile {LlT(t)} {val}, ptr {p}, align 1");
     }
 
     // ── Named arrays (ZCA instance backing stores, fixed buffers) ────────────

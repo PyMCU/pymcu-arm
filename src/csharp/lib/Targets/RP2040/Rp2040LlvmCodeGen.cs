@@ -2045,14 +2045,21 @@ public class Rp2040LlvmCodeGen(DeviceConfig cfg) : CodeGen
     private Dictionary<string, DataType> CollectSlots(Function func)
     {
         var slots = new Dictionary<string, DataType>();
+        // The widest access wins: a slot allocated narrower than one of its accesses
+        // (an i32 payload load stored into a temp also read as u8) is out of bounds,
+        // and LLVM folds the access away.
+        void Add(string name, DataType t)
+        {
+            if (!slots.TryGetValue(name, out var old) || t.SizeOf() >= old.SizeOf()) slots[name] = t;
+        }
         void Note(Val? v)
         {
             switch (v)
             {
                 // Register alias, not a real variable: reads resolve to @__pymcu_exn_code.
                 case Variable { Name: "__exn_r22_capture" }: break;
-                case Variable var when !_globals.Contains(var.Name): slots[var.Name] = var.Type; break;
-                case Temporary t: slots[t.Name] = t.Type; break;
+                case Variable var when !_globals.Contains(var.Name): Add(var.Name, var.Type); break;
+                case Temporary t: Add(t.Name, t.Type); break;
             }
         }
         foreach (var instr in func.Body)
